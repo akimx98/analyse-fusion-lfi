@@ -1,0 +1,12 @@
+services:
+  metabase:
+    image: metabase/metabase:latest
+    ports:
+      - "3000:3000"
+    environment:
+      MB_PLUGINS_DIR: /plugins
+    volumes:
+      - ./metabase-data:/metabase-data
+      - ./plugins:/plugins
+      - ../../warehouse:/warehouse:ro
+

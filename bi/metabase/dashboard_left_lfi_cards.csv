@@ -1,0 +1,9 @@
+ordre,titre,fichier_sql,source_principale,visualisation,usage
+1,Communes avec second tour,questions/01_kpi_second_round_communes.sql,marts.mart_2026_second_tour_communes,Number,taille du perimetre
+2,Communes avec au moins une liste de gauche au t2,questions/02_kpi_left_t2_communes.sql,marts.mart_left_lfi_communes_t2,Number,taille du sous-univers gauche
+3,Gauche au t2 avec LFI vs sans LFI - volume,questions/03_broad_lfi_counts.sql,marts.mart_left_lfi_communes_t2,Bar chart,comparaison descriptive en nombre de communes
+4,Gauche au t2 avec LFI vs sans LFI - score moyen,questions/04_broad_lfi_score.sql,marts.mart_left_lfi_communes_t2,Bar chart,comparaison descriptive en score moyen t2
+5,Gauche au t2 avec LFI vs sans LFI - taux de victoire,questions/05_broad_lfi_win_rate.sql,marts.mart_left_lfi_communes_t2,Bar chart,comparaison descriptive en taux de victoire
+6,Alliances explicites avec ou sans LFI,questions/06_explicit_alliances_summary.sql,marts.mart_left_lfi_communes_t2,Table,comparaison sur le sous-echantillon pertinent
+7,Repartition departementale,questions/07_department_breakdown.sql,marts.mart_left_lfi_communes_t2,Table,reperage territorial
+8,Explorateur communal,question source-table Explorer - Communes gauche / LFI,marts.mart_left_lfi_explorer_communes,Table,audit des cas sans SQL

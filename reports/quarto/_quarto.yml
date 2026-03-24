@@ -1,0 +1,22 @@
+project:
+  type: website
+  title: Municipales 2026
+  render:
+    - index.qmd
+    - left_lfi_second_round.qmd
+
+website:
+  sidebar:
+    contents:
+      - index.qmd
+      - left_lfi_second_round.qmd
+
+format:
+  html:
+    toc: true
+    number-sections: true
+
+execute:
+  echo: false
+  warning: false
+  error: false

@@ -1,0 +1,76 @@
+---
+title: "Municipales 2026"
+jupyter: python3
+---
+
+## Rapport de depart
+
+Ce projet Quarto sert a produire les rapports d'analyse a partir des marts DuckDB.
+
+Il vient en fin de chaine :
+- le warehouse construit les tables stables ;
+- Metabase sert a explorer et auditer rapidement ;
+- Quarto sert a ecrire une analyse propre, reproductible et versionnable.
+
+Le premier rapport fourni est :
+
+- [`left_lfi_second_round.qmd`](left_lfi_second_round.qmd)
+
+Il repond a la premiere question descriptive sur les listes de gauche avec ou sans LFI au 2d tour.
+
+La meme logique metier est exposee dans Metabase via :
+- la collection `Municipales 2026`
+- le dashboard `Municipales 2026 - Gauche / LFI au 2d tour`
+
+## Connexion DuckDB
+
+```{python}
+import duckdb
+from pathlib import Path
+
+DB_PATH = Path("../../warehouse/municipales.duckdb").resolve()
+con = duckdb.connect(str(DB_PATH), read_only=True)
+
+def to_markdown(sql: str) -> str:
+    result = con.execute(sql)
+    columns = [desc[0] for desc in result.description]
+    rows = result.fetchall()
+    if not rows:
+        return "_Aucune ligne_"
+    widths = []
+    for index, column in enumerate(columns):
+        widths.append(max(len(str(column)), max(len(str(row[index])) for row in rows)))
+    header = "| " + " | ".join(str(column).ljust(widths[i]) for i, column in enumerate(columns)) + " |"
+    sep = "| " + " | ".join("-" * widths[i] for i in range(len(columns))) + " |"
+    body = [
+        "| " + " | ".join(str(row[i]).ljust(widths[i]) for i in range(len(columns))) + " |"
+        for row in rows
+    ]
+    return "\n".join([header, sep] + body)
+```
+
+## Tables disponibles
+
+```{python}
+#| output: asis
+print(
+    to_markdown(
+        """
+        select table_name
+        from information_schema.tables
+        where table_schema = 'marts'
+        order by table_name
+        """
+    )
+)
+```
+
+## Comment travailler dans Quarto
+
+La bonne discipline est :
+
+1. construire la logique reusable dans `warehouse/sql/`
+2. consommer les marts dans Quarto
+3. garder le rapport pour la methode, les resultats et l'interpretation
+
+Quand une requete devient centrale, elle doit remonter dans le warehouse plutot que rester enterree dans le rapport.

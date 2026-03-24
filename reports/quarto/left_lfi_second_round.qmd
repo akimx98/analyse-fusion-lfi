@@ -1,0 +1,473 @@
+---
+title: "LFI et union de la gauche au second tour"
+jupyter: python3
+---
+
+## Question
+
+Peut-on, a partir des donnees des municipales 2026, considerer que l'alliance entre LFI et le reste de la gauche a nui aux performances electorales de la gauche ?
+
+## Reponse courte
+
+Les donnees 2026 ne permettent pas d'etablir proprement qu'une alliance avec LFI a "nui" aux performances de la gauche au sens large.
+
+Le signal le plus net est un **ecart de conversion en victoire** dans le sous-univers des alliances explicites entre tours. En revanche, on n'observe **ni sous-performance claire en score au second tour**, ni **degradation evidente de la conversion du potentiel de gauche du premier tour** quand on regarde les pourcentages ou les ratios de voix. Les comparaisons plus exigeantes, qui remettent les communes dans un contexte plus proche ou plus historique, affaiblissent encore l'idee d'une penalite generale sur le score.
+
+La formulation la plus defendable est donc la suivante :
+
+- **oui, il existe un signal descriptif de moindre conversion en victoire** pour les alliances explicites incluant LFI ;
+- **non, les donnees 2026 ne suffisent pas a conclure a une penalite generale sur la performance electorale de la gauche** ;
+- **et certainement pas a une preuve causale**, faute de contrefactuel local credible.
+
+## Pourquoi la question est difficile
+
+Le probleme n'est pas seulement statistique. Il est d'abord conceptuel.
+
+Dire qu'une alliance "nuit" peut vouloir dire au moins quatre choses differentes :
+
+1. la gauche fait un plus mauvais **score** au second tour ;
+2. la gauche gagne moins souvent ;
+3. la gauche transforme moins bien son potentiel du premier tour en resultat final ;
+4. la gauche fait moins bien que dans des elections comparables, par exemple en 2020.
+
+Ces quatre lectures ne racontent pas toujours la meme histoire.
+
+Deuxieme difficulte : les communes ou une alliance avec LFI existe ne ressemblent pas spontanement aux autres. Ce sont souvent des communes plus grosses, plus polarisees, plus fragmentees au premier tour, ou plus visibles politiquement. Une simple moyenne brute risque donc de melanger alliance et contexte.
+
+Troisieme difficulte : l'objet le plus pertinent est l'**alliance explicite entre tours**, pas la simple presence de LFI quelque part dans la commune. Il faut donc travailler avec plusieurs univers d'analyse.
+
+## Donnees et choix d'analyse
+
+Ce rapport s'appuie sur le mart :
+
+- `marts.mart_left_lfi_contest_communes`
+
+Il prolonge le warehouse en ajoutant :
+
+- le niveau et la structure du premier tour 2026 ;
+- les evolutions t1 -> t2 en pourcentage et en voix ;
+- la structure du second tour ;
+- un indicateur simple de tete de liste sortante ;
+- un contexte historique 2020 quand il est disponible.
+
+Le rapport et Metabase sont alignes : les tables de ce document reprennent les memes requetes ou les memes definitions que la collection concours dans Metabase.
+
+## Connexion
+
+```{python}
+import duckdb
+from pathlib import Path
+from statistics import mean
+
+DB_PATH = Path("../../warehouse/municipales.duckdb").resolve()
+QUESTIONS_DIR = Path("../../bi/metabase/questions_contest").resolve()
+
+con = duckdb.connect(str(DB_PATH), read_only=True)
+con.execute(
+    """
+    create or replace temp view mart_left_lfi_contest_communes as
+    select * from marts.mart_left_lfi_contest_communes
+    """
+)
+
+def scalar(sql: str):
+    return con.execute(sql).fetchone()[0]
+
+def sql_file(name: str) -> str:
+    return (QUESTIONS_DIR / name).read_text(encoding="utf-8").strip()
+
+def to_markdown(sql: str) -> str:
+    result = con.execute(sql)
+    columns = [desc[0] for desc in result.description]
+    rows = result.fetchall()
+    if not rows:
+        return "_Aucune ligne_"
+    widths = []
+    for index, column in enumerate(columns):
+        widths.append(max(len(str(column)), max(len(str(row[index])) for row in rows)))
+    header = "| " + " | ".join(str(column).ljust(widths[i]) for i, column in enumerate(columns)) + " |"
+    sep = "| " + " | ".join("-" * widths[i] for i in range(len(columns))) + " |"
+    body = [
+        "| " + " | ".join(str(row[i]).ljust(widths[i]) for i in range(len(columns))) + " |"
+        for row in rows
+    ]
+    return "\n".join([header, sep] + body)
+
+def nearest_neighbor_summary():
+    rows = con.execute(
+        """
+        select
+            code_commune,
+            libelle_commune,
+            alliance_group,
+            log(population_municipale_2022) as log_pop,
+            t1_total_left_pct_exprimes,
+            t1_left_fragmentation_margin_pct,
+            pct_exprimes_t2,
+            gagnante_t2,
+            delta_vs_t1_total_left
+        from marts.mart_left_lfi_contest_communes
+        where alliance_group in ('alliance_avec_lfi', 'alliance_sans_lfi')
+        """
+    ).fetchall()
+    columns = [
+        "code_commune",
+        "libelle_commune",
+        "alliance_group",
+        "log_pop",
+        "t1_total_left_pct_exprimes",
+        "t1_left_fragmentation_margin_pct",
+        "pct_exprimes_t2",
+        "gagnante_t2",
+        "delta_vs_t1_total_left",
+    ]
+    obs = [dict(zip(columns, row)) for row in rows]
+    features = ["log_pop", "t1_total_left_pct_exprimes", "t1_left_fragmentation_margin_pct"]
+    sds = {}
+    for feature in features:
+        values = [obs_row[feature] for obs_row in obs]
+        sds[feature] = (sum((value - mean(values)) ** 2 for value in values) / (len(values) - 1)) ** 0.5
+
+    treated = [row for row in obs if row["alliance_group"] == "alliance_avec_lfi"]
+    control = [row for row in obs if row["alliance_group"] == "alliance_sans_lfi"]
+
+    used_controls = set()
+    pairs = []
+    for treated_row in sorted(treated, key=lambda row: row["log_pop"], reverse=True):
+        best_control = None
+        best_distance = None
+        for control_row in control:
+            if control_row["code_commune"] in used_controls:
+                continue
+            distance = (
+                sum(
+                    ((treated_row[feature] - control_row[feature]) / sds[feature]) ** 2
+                    for feature in features
+                )
+            ) ** 0.5
+            if best_distance is None or distance < best_distance:
+                best_control = control_row
+                best_distance = distance
+        used_controls.add(best_control["code_commune"])
+        pairs.append((treated_row, best_control, best_distance))
+
+    outcome_labels = {
+        "pct_exprimes_t2": "ecart_moyen_pct_exprimes_t2",
+        "gagnante_t2": "ecart_moyen_victoire",
+        "delta_vs_t1_total_left": "ecart_moyen_delta_vs_t1_total_left",
+    }
+    summary_rows = []
+    for outcome, label in outcome_labels.items():
+        diffs = [treated_row[outcome] - control_row[outcome] for treated_row, control_row, _ in pairs]
+        value = sum(diffs) / len(diffs)
+        if outcome == "gagnante_t2":
+            value = value * 100
+        summary_rows.append((label, round(value, 2)))
+
+    pair_rows = []
+    for treated_row, control_row, distance in pairs[:8]:
+        pair_rows.append(
+            (
+                treated_row["libelle_commune"],
+                control_row["libelle_commune"],
+                round(distance, 2),
+                round(treated_row["pct_exprimes_t2"], 2),
+                round(control_row["pct_exprimes_t2"], 2),
+                treated_row["gagnante_t2"],
+                control_row["gagnante_t2"],
+            )
+        )
+    return summary_rows, pair_rows
+
+def rows_to_markdown(headers, rows):
+    widths = [len(str(header)) for header in headers]
+    for row in rows:
+        for idx, value in enumerate(row):
+            widths[idx] = max(widths[idx], len(str(value)))
+    header = "| " + " | ".join(str(headers[i]).ljust(widths[i]) for i in range(len(headers))) + " |"
+    sep = "| " + " | ".join("-" * widths[i] for i in range(len(headers))) + " |"
+    body = [
+        "| " + " | ".join(str(row[i]).ljust(widths[i]) for i in range(len(headers))) + " |"
+        for row in rows
+    ]
+    return "\n".join([header, sep] + body)
+```
+
+## Perimetre et definitions
+
+```{python}
+#| output: asis
+n_left_t2 = scalar("select count(*) from marts.mart_left_lfi_contest_communes")
+n_explicit_with_lfi = scalar("select count(*) from marts.mart_left_lfi_contest_communes where alliance_group = 'alliance_avec_lfi'")
+n_explicit_without_lfi = scalar("select count(*) from marts.mart_left_lfi_contest_communes where alliance_group = 'alliance_sans_lfi'")
+n_explicit_total = n_explicit_with_lfi + n_explicit_without_lfi
+
+print(f"- Communes avec au moins une liste de gauche au second tour : **{n_left_t2}**")
+print(f"- Alliances explicites avec LFI : **{n_explicit_with_lfi}**")
+print(f"- Alliances explicites sans LFI : **{n_explicit_without_lfi}**")
+print(f"- Sous-univers explicite total : **{n_explicit_total}**")
+```
+
+Definitions importantes :
+
+- `broad_lfi_group`
+  groupe large. `avec_lfi` signifie qu'une composante LFI apparait directement au t2 ou dans le rattachement t1 -> t2.
+- `alliance_group`
+  groupe strict. `alliance_avec_lfi` et `alliance_sans_lfi` ne couvrent que les cas ou une alliance explicite de gauche a pu etre reconstruite.
+- `delta_vs_t1_total_left`
+  score t2 de la liste retenue moins le total des listes de gauche au t1, en points de pourcentage des exprimes.
+- `ratio_voix_t2_vs_t1_total_left`
+  voix t2 de la liste retenue divisees par le total des voix de gauche au t1. C'est une maniere plus robuste de lire la conservation des voix que le delta brut de voix.
+
+## Trois univers de comparaison
+
+Le premier geste analytique consiste a ne pas melanger des objets differents.
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("03_universe_comparison.sql")))
+```
+
+Lecture :
+
+- dans l'univers large, les communes `avec_lfi` ont meme plutot un score moyen plus eleve, mais ce n'est pas un test credible de l'effet de l'alliance ;
+- dans l'univers "une seule gauche au t2", le signal de score reste plutot favorable a `avec_lfi`, alors que le taux de victoire reste plus faible ;
+- dans le sous-univers le plus pertinent, celui des **alliances explicites**, les scores deviennent quasiment identiques.
+
+Le coeur de la question se joue donc surtout dans ce dernier univers.
+
+## Sous-univers central : les alliances explicites
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("04_explicit_core_metrics.sql")))
+```
+
+Ce tableau est le plus important du rapport.
+
+Il raconte une histoire nuancée :
+
+- le **score moyen au second tour** est quasiment le meme : `43,74%` avec LFI contre `44,00%` sans LFI ;
+- le **delta en points par rapport au total de gauche du t1** est lui aussi tres proche : `-5,97` contre `-6,34` ;
+- le **ratio de voix t2 / t1** est presque identique : `0,899` contre `0,918` ;
+- en revanche, le **taux de victoire** est plus faible : `22,22%` contre `38,46%`.
+
+Autrement dit :
+
+- si l'on parle de **niveau de score**, la these d'une penalite nette due a LFI n'est pas soutenue ;
+- si l'on parle de **conversion en victoire**, il existe bien un signal negatif.
+
+Le delta brut de voix est plus mauvais avec LFI, mais il faut le lire avec prudence : les communes du groupe `alliance_avec_lfi` sont en moyenne bien plus grosses, donc les ecarts absolus de voix sont mecaniquement plus grands. Le ratio de voix, beaucoup plus comparable, raconte une histoire bien moins defavorable.
+
+## Quand la gauche etait deja forte au premier tour
+
+La question la plus politique n'est pas seulement "combien la gauche fait-elle au t2 ?", mais aussi "gagne-t-elle quand elle avait deja un potentiel majoritaire au t1 ?"
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("05_explicit_t1_majority.sql")))
+```
+
+Ici, le signal de victoire devient nettement plus fort.
+
+Quand la gauche est deja **majoritaire au premier tour** :
+
+- les alliances explicites avec LFI ne gagnent que dans `27,27%` des cas ;
+- les alliances explicites sans LFI gagnent dans `66,67%` des cas.
+
+En revanche, quand la gauche est **minoritaire au premier tour**, les taux de victoire sont faibles et proches dans les deux groupes.
+
+Cela suggere que le vrai point sensible n'est pas tant la production de voix que la **conversion d'un potentiel deja existant en victoire effective**.
+
+## Score, voix et structure du second tour
+
+### Taille de commune et force initiale
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("06_explicit_by_population.sql")))
+print()
+print(to_markdown(sql_file("07_explicit_by_t1_strength.sql")))
+```
+
+Les alliances avec LFI sont plus concentrees dans des communes importantes, souvent plus politisees et plus exposees. C'est une raison de ne pas lire les moyennes brutes trop vite.
+
+### Structure generale des configurations
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("08_explicit_structure.sql")))
+```
+
+Cette table permet d'ecarter quelques explications trop simples :
+
+- le groupe `alliance_avec_lfi` n'a **pas moins** de tetes de liste sortantes ; c'est meme legerement plus frequent ;
+- il n'est **pas plus souvent** dans des seconds tours a trois listes ou plus ;
+- il a meme une participation en hausse un peu plus forte entre les deux tours.
+
+Le simple argument "les listes avec LFI perdent parce qu'elles sont plus fragiles organisationnellement" n'est donc pas evident dans les donnees.
+
+### Duel contre trois listes ou plus
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("13_explicit_outcomes_by_second_round_type.sql")))
+```
+
+Ce tableau est tres instructif :
+
+- dans les seconds tours a **trois listes ou plus**, les taux de victoire sont identiques : `25%` dans les deux groupes ;
+- dans les **duels**, le score moyen est pratiquement le meme (`49,74%` contre `49,73%`), mais le taux de victoire diverge fortement (`20%` contre `60%`).
+
+C'est un resultat important : la penalite apparente de victoire ne passe pas d'abord par un effondrement moyen du score. Elle semble plutot liee a une **mauvaise conversion de scores pourtant comparables en victoire**, en particulier dans les duels.
+
+## Point de repere historique : que vaut la comparaison a 2020 ?
+
+La comparaison 2020 doit etre lue comme un **contexte**, pas comme une preuve.
+
+Pourquoi ?
+
+- les codages 2020 sont plus heterogenes ;
+- toutes les communes 2026 n'ont pas un second tour 2020 observable ;
+- et la structure politique locale a pu changer profondement entre 2020 et 2026.
+
+Malgre cela, le sous-echantillon ou l'on observe un second tour 2020 dans les deux groupes est informatif.
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("09_explicit_2020_matched.sql")))
+```
+
+Le point le plus interessant ici est le suivant :
+
+- sur les communes explicites avec second tour 2020 observable, on a **16 communes dans chaque groupe** ;
+- en 2020, le meilleur score de gauche au second tour y etait beaucoup plus faible dans le groupe `alliance_avec_lfi` (`34,64%`) que dans le groupe `alliance_sans_lfi` (`42,79%`) ;
+- en 2026, les deux groupes sont quasiment au meme niveau de score (`44,18%` contre `44,17%`).
+
+Autrement dit, sur ce sous-echantillon historique comparable, les communes `avec_lfi` partaient d'un contexte 2020 plutot moins favorable a la gauche, mais elles ne font pas moins bien en score en 2026.
+
+En revanche, l'ecart de victoire 2026 demeure.
+
+Ce point affaiblit la these d'une penalite generale sur le **score**, mais laisse ouverte celle d'une penalite sur la **conversion en victoire**.
+
+## Sensibilite : que reste-t-il quand on rapproche un peu les communes ?
+
+### Support commun grossier
+
+On construit un support commun grossier selon :
+
+- la taille de commune ;
+- la force de la gauche au premier tour ;
+- la fragmentation initiale de la gauche.
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("10_explicit_common_support.sql")))
+```
+
+Sur ce support commun :
+
+- l'ecart pondere de score est de `-2,88` points ;
+- l'ecart pondere de victoire est de `-19` points ;
+- mais l'ecart pondere sur `delta_vs_t1_total_left` est **positif** (`+3,25`).
+
+Cette derniere ligne est precieuse : une fois qu'on rapproche les communes sur quelques dimensions structurantes, la these d'une moins bonne **consolidation du potentiel de gauche** avec LFI ne tient plus clairement.
+
+### Appariement glouton simple
+
+Le test ci-dessous apparie chaque commune `alliance_avec_lfi` a la commune `alliance_sans_lfi` la plus proche selon :
+
+- le logarithme de la population ;
+- le total de gauche au t1 ;
+- la fragmentation de la gauche au t1.
+
+Ce n'est pas un estimateur causal. C'est juste un test de robustesse un peu plus exigeant.
+
+```{python}
+#| output: asis
+summary_rows, pair_rows = nearest_neighbor_summary()
+print(rows_to_markdown(["indicateur", "ecart_moyen"], summary_rows))
+print()
+print(rows_to_markdown(
+    [
+        "commune_avec_lfi",
+        "commune_sans_lfi_appariee",
+        "distance",
+        "pct_t2_avec_lfi",
+        "pct_t2_sans_lfi",
+        "victoire_avec_lfi",
+        "victoire_sans_lfi",
+    ],
+    pair_rows,
+))
+```
+
+Ce test retrouve une logique proche :
+
+- petit deficit de score moyen, mais pas massif ;
+- deficit de victoire plus net ;
+- pas d'effondrement beaucoup plus fort du `delta_vs_t1_total_left`.
+
+Le coeur du signal reste donc le meme : **la question se joue davantage sur la victoire que sur le score brut**.
+
+## Cas a auditer
+
+### Toutes les alliances explicites
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("11_explicit_communes_audit.sql")))
+```
+
+### Gauche majoritaire au premier tour mais battue au second
+
+```{python}
+#| output: asis
+print(to_markdown(sql_file("12_left_majority_losses.sql")))
+```
+
+Ces tables sont importantes pour la discussion qualitative. Elles montrent bien que quelques grandes communes tres visibles pesent beaucoup dans l'impression generale.
+
+## Discussion
+
+Que peut-on dire raisonnablement apres toutes ces coupes ?
+
+### Ce qui va dans le sens d'une penalite LFI
+
+- dans le sous-univers pertinent des alliances explicites, le taux de victoire est plus faible avec LFI ;
+- cet ecart est particulierement visible quand la gauche etait deja majoritaire au premier tour ;
+- il reste present dans le sous-echantillon avec repere 2020 et dans des lectures de support commun ou d'appariement simple.
+
+### Ce qui va contre une these de penalite generale
+
+- le score moyen au second tour est quasiment identique dans les alliances explicites ;
+- la conversion du potentiel du premier tour en score final n'est pas plus mauvaise avec LFI, et peut meme sembler legerement meilleure dans les lectures les plus controlees ;
+- sur le sous-echantillon 2020 observable, les communes `avec_lfi` partaient d'un niveau historique de gauche plus faible, tout en atteignant en 2026 un score moyen identique a celui des communes `sans_lfi`.
+
+### Ce qu'on ne sait pas trancher
+
+- on ne sait pas construire le contrefactuel local : que se serait-il passe dans les memes communes sans alliance avec LFI ?
+- les effectifs sont faibles sur l'objet le plus pertinent (`18` communes avec alliance explicite incluant LFI, `26` sans LFI) ;
+- le codage des alliances, meme soigne, repose partiellement sur des heuristiques ;
+- la comparaison 2020 est utile mais partielle.
+
+## Verdict
+
+::: {.callout-important title="Verdict"}
+
+La reponse la plus solide au sujet du concours est :
+
+**non, les donnees des deux tours de 2026 ne permettent pas de considerer que l'alliance entre LFI et le reste de la gauche a, de maniere generale, nui aux performances electorales de la gauche.**
+
+En revanche, elles suggerent **un possible cout en probabilite de victoire** dans le sous-univers restreint des alliances explicites, y compris dans des communes ou la gauche etait deja majoritaire au premier tour.
+
+Le point crucial est que ce signal de victoire n'est **pas accompagne d'une sous-performance nette en score**, ni d'une deterioration claire de la consolidation t1 -> t2. C'est donc une these de **mauvaise conversion en victoire**, pas une these robuste d'**effet generalement negatif sur la performance electorale**.
+:::
+
+## Suite logique
+
+Pour aller plus loin apres ce rapport, les etapes les plus serieuses seraient :
+
+1. auditer politiquement les cas explicites les plus importants commune par commune ;
+2. construire un vrai jeu de covariables de contexte electoral local pour affiner le support commun ;
+3. tester, a la main ou semi-manuellement, quelques contrefactuels locaux sur les cas emblematiques.
